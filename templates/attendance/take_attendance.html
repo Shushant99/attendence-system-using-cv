@@ -1,161 +1,184 @@
 {% extends 'base.html' %}
-{% block title %}Take Attendance - Attendance System{% endblock %}
+{% block title %}Live Attendance - {{ session.classroom.name }}{% endblock %}
 
 {% block content %}
-<div class="container-fluid">
-  <div class="row mb-4">
-    <div class="col-md-8">
-      <h1><i class="fas fa-video"></i> Live Attendance</h1>
-      <p class="text-muted">Classroom: <strong>{{ session.classroom.name }} - {{ session.date }}</strong></p>
+<div class="page-header">
+  <div>
+    <h1><i class="fas fa-video"></i> Live Attendance</h1>
+    <p class="text-muted mb-0">{{ session.classroom.name }} · {{ session.date|date:"D, d M Y" }} · started {{ session.start_time|time:"H:i" }}</p>
+  </div>
+  <div class="actions">
+    <button id="switch-camera-btn" type="button" class="btn btn-secondary"><i class="fas fa-camera-rotate"></i> Switch Camera</button>
+    <a href="{% url 'attendance:attendance_detail' session.id %}" class="btn btn-warning"><i class="fas fa-pen-to-square"></i> Manual edit</a>
+    <form method="post" action="{% url 'attendance:end_attendance' session.id %}" data-confirm="End this session? Students not recognised will stay marked Absent.">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-danger"><i class="fas fa-stop"></i> End Session</button>
+    </form>
+  </div>
+</div>
+
+<div id="live-root"
+     data-process-url="{% url 'attendance:process_frame' session.id %}"
+     data-status-url="{% url 'attendance:session_status' session.id %}"
+     data-detail-url="{% url 'attendance:attendance_detail' session.id %}"></div>
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <div class="card">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="fas fa-camera"></i> Camera feed</span>
+        <span class="small text-muted">Green = recognised · Red = unknown</span>
+      </div>
+      <div class="camera-stage">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+        <div id="status-badge" class="camera-badge"><i class="fas fa-circle text-secondary"></i> Starting camera…</div>
+        <div id="banner" class="camera-banner" role="status"></div>
+      </div>
     </div>
-    <div class="col-md-4 text-end" style="display: flex; gap: 10px; justify-content: flex-end; align-items: center;">
-      <button id="switch-camera-btn" class="btn btn-secondary">
-        <i class="fas fa-sync"></i> Switch Camera
-      </button>
-      <a href="{% url 'attendance:end_attendance' session.id %}" class="btn btn-danger">
-        <i class="fas fa-stop"></i> End Session
-      </a>
-    </div>
+    <p class="text-muted small mt-2"><i class="fas fa-lightbulb"></i> Ask students to face the camera one or two at a time, in good light. Recognition runs about once a second.</p>
   </div>
 
-  <div class="row">
-    <div class="col-lg-8 mb-4">
-      <div class="card">
-        <div class="card-header">
-          <h5 class="mb-0"><i class="fas fa-camera"></i> Camera Feed</h5>
-        </div>
-        <div class="card-body p-0" style="position: relative;">
-          <!-- Live camera preview -->
-          <video id="video" autoplay playsinline muted
-            style="width: 100%; border-radius: 0 0 8px 8px; display: block;"></video>
-          <!-- Annotated frame overlay from server -->
-          <img id="annotated" alt="Recognition overlay"
-            style="width: 100%; position: absolute; top: 0; left: 0; opacity: 0.85; display: none;" />
-          <!-- Status badge -->
-          <div id="status-badge"
-            style="position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.6); color: white; padding: 4px 10px; border-radius: 20px; font-size: 0.8rem;">
-            <i class="fas fa-circle text-success"></i> Scanning...
-          </div>
+  <div class="col-lg-4">
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-end">
+          <div><div class="stat-value"><span id="count-present">{{ summary.present }}</span><small class="text-muted"> / <span id="count-total">{{ summary.total }}</span></small></div>
+            <div class="stat-label">students present</div></div>
+          <div class="text-end"><div class="rate-bar rate-high" style="width:110px"><span id="rate-fill" style="width:0%"></span></div></div>
         </div>
       </div>
     </div>
 
-    <div class="col-lg-4">
-      <div class="card">
-        <div class="card-header">
-          <h5 class="mb-0"><i class="fas fa-check-circle"></i> Present Students</h5>
-        </div>
-        <div class="card-body" style="max-height: 400px; overflow-y: auto;">
-          <div id="present-list">
-            <p class="text-muted text-center">Waiting for students...</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="card mt-3">
-        <div class="card-header">
-          <h5 class="mb-0"><i class="fas fa-info-circle"></i> Info</h5>
-        </div>
-        <div class="card-body">
-          <p><strong>Classroom:</strong> {{ session.classroom.name }}</p>
-          <p><strong>Started:</strong> {{ session.start_time|time:"H:i" }}</p>
-          <hr>
-          <small class="text-muted">
-            <i class="fas fa-circle text-success"></i> Green box = Recognized<br>
-            <i class="fas fa-circle text-danger"></i> Red box = Unknown
-          </small>
-        </div>
+    <div class="card">
+      <div class="card-header"><i class="fas fa-check-circle"></i> Present students</div>
+      <div class="card-body" style="max-height: 420px; overflow-y: auto;" id="present-list" aria-live="polite">
+        <p class="text-muted text-center mb-0">Waiting for students…</p>
       </div>
     </div>
   </div>
 </div>
+{% endblock %}
 
+{% block extra_js %}
 <script>
-  let stream = null;
-  let facingMode = 'environment'; // start with back camera
-  let processing = false;
+(function () {
+  const root = document.getElementById('live-root');
   const video = document.getElementById('video');
-  const annotated = document.getElementById('annotated');
-  const statusBadge = document.getElementById('status-badge');
+  const overlay = document.getElementById('overlay');
+  const ctx = overlay.getContext('2d');
+  const badge = document.getElementById('status-badge');
+  const banner = document.getElementById('banner');
+  const list = document.getElementById('present-list');
+
+  let stream = null, facingMode = 'user', busy = false, stopped = false, failures = 0, clearTimer = null, bannerTimer = null;
+  const knownPresent = new Set();
+
+  function setBadge(icon, text) { badge.innerHTML = '<i class="fas fa-circle ' + icon + '"></i> ' + escapeHtml(text); }
 
   async function startCamera() {
     try {
-      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('Camera needs HTTPS or localhost');
+      }
+      if (stream) stream.getTracks().forEach((t) => t.stop());
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: facingMode, width: { ideal: 640 }, height: { ideal: 480 } }
+        video: { facingMode: facingMode, width: { ideal: 960 }, height: { ideal: 720 } }, audio: false,
       });
       video.srcObject = stream;
+      setBadge('text-success', 'Scanning…');
     } catch (err) {
-      statusBadge.innerHTML = '<i class="fas fa-exclamation-circle text-danger"></i> Camera error: ' + err.message;
+      setBadge('text-danger', 'Camera error: ' + err.message);
+    }
+  }
+
+  function drawFaces(faces, size) {
+    overlay.width = size[0]; overlay.height = size[1];
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    ctx.lineWidth = Math.max(2, size[0] / 240);
+    ctx.font = Math.max(14, size[0] / 36) + 'px sans-serif';
+    faces.forEach(function (f) {
+      const [x, y, w, h] = f.box;
+      const color = f.spoof ? '#f59e0b' : (f.recognized ? '#16a34a' : '#dc2626');
+      ctx.strokeStyle = color; ctx.strokeRect(x, y, w, h);
+      const pad = 4, textW = ctx.measureText(f.label).width + pad * 2, barH = parseInt(ctx.font, 10) + pad * 2;
+      ctx.fillStyle = color; ctx.fillRect(x, y + h, Math.max(textW, w), barH);
+      ctx.fillStyle = '#fff'; ctx.fillText(f.label, x + pad, y + h + barH - pad - 2);
+    });
+    clearTimeout(clearTimer);
+    clearTimer = setTimeout(function () { ctx.clearRect(0, 0, overlay.width, overlay.height); }, 2500);
+  }
+
+  function showBanner(text) {
+    banner.textContent = text; banner.classList.add('show');
+    clearTimeout(bannerTimer); bannerTimer = setTimeout(function () { banner.classList.remove('show'); }, 2500);
+  }
+
+  function updateSummary(s) {
+    if (!s) return;
+    document.getElementById('count-present').textContent = s.present;
+    document.getElementById('count-total').textContent = s.total;
+    document.getElementById('rate-fill').style.width = (s.total ? Math.round(s.present / s.total * 100) : 0) + '%';
+  }
+
+  function renderRoster(students, highlight) {
+    if (!students.length) { list.innerHTML = '<p class="text-muted text-center mb-0">Waiting for students…</p>'; return; }
+    list.innerHTML = students.map(function (s) {
+      const isNew = highlight && highlight.has(s.id) ? ' new' : '';
+      return '<div class="roster-item' + isNew + '"><span><i class="fas fa-check text-success"></i> ' + escapeHtml(s.name) +
+             '</span><span class="badge bg-success">' + escapeHtml(s.roll_no) + '</span></div>';
+    }).join('');
+  }
+
+  async function refreshRoster(highlight) {
+    try {
+      const r = await fetch(root.dataset.statusUrl, { credentials: 'same-origin' });
+      if (!r.ok) return;
+      const data = await r.json();
+      if (!data.is_open) { window.location = root.dataset.detailUrl; return; }
+      renderRoster(data.present_students, highlight);
+      updateSummary(data.summary);
+    } catch (e) { /* transient network error */ }
+  }
+
+  async function captureAndSend() {
+    if (busy || stopped || document.hidden || !stream || video.readyState < 2 || !video.videoWidth) return;
+    busy = true;
+    try {
+      const scale = Math.min(1, 640 / video.videoWidth);
+      const c = document.createElement('canvas');
+      c.width = Math.round(video.videoWidth * scale); c.height = Math.round(video.videoHeight * scale);
+      c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+      const data = await postJSON(root.dataset.processUrl, { frame: c.toDataURL('image/jpeg', 0.7) });
+      failures = 0;
+      drawFaces(data.faces, data.frame_size);
+      updateSummary(data.summary);
+      setBadge('text-success', data.faces.length ? data.faces.length + ' face(s) detected' : 'Scanning…');
+      if (data.newly_marked.length) {
+        showBanner('✓ ' + data.newly_marked.map((s) => s.name).join(', ') + ' marked present');
+        refreshRoster(new Set(data.newly_marked.map((s) => s.id)));
+      } else if (data.faces.some(function (f) { return f.spoof; })) {
+        setBadge('text-warning', 'Photo/screen detected — not counted');
+      } else if (data.enrolled_in_class === 0) {
+        setBadge('text-warning', 'No enrolled faces in this class yet');
+      }
+    } catch (err) {
+      failures += 1;
+      if (/ended/i.test(err.message)) { stopped = true; window.location = root.dataset.detailUrl; return; }
+      setBadge('text-danger', 'Server error — retrying…');
+    } finally {
+      busy = false;
     }
   }
 
   document.getElementById('switch-camera-btn').addEventListener('click', function () {
-    facingMode = facingMode === 'environment' ? 'user' : 'environment';
-    startCamera();
+    facingMode = facingMode === 'user' ? 'environment' : 'user'; startCamera();
   });
-
-  async function captureAndSend() {
-    if (processing || !stream || video.readyState < 2) return;
-    processing = true;
-
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext('2d').drawImage(video, 0, 0);
-      const frameData = canvas.toDataURL('image/jpeg', 0.7);
-
-      const response = await fetch("{% url 'attendance:process_frame' session.id %}", {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRFToken': '{{ csrf_token }}'
-        },
-        body: JSON.stringify({ frame: frameData })
-      });
-
-      const data = await response.json();
-      if (data.success) {
-        annotated.src = data.annotated_frame;
-        annotated.style.display = 'block';
-      }
-    } catch (err) {
-      console.error('Frame error:', err);
-    } finally {
-      processing = false;
-    }
-  }
-
-  // Send a frame every 1 second
-  setInterval(captureAndSend, 1000);
-
-  // Refresh present students every 5 seconds
-  function updatePresentStudents() {
-    fetch("{% url 'attendance:session_status' session.id %}")
-      .then(r => r.json())
-      .then(data => {
-        let html = '';
-        if (data.present_students.length === 0) {
-          html = '<p class="text-muted text-center">Waiting for students...</p>';
-        } else {
-          html = '<ul class="list-group">';
-          data.present_students.forEach(s => {
-            html += `<li class="list-group-item">
-              <i class="fas fa-check text-success"></i> ${s.name}
-              <span class="badge bg-success float-end">${s.roll_no}</span>
-            </li>`;
-          });
-          html += '</ul>';
-        }
-        document.getElementById('present-list').innerHTML = html;
-      });
-  }
-
-  setInterval(updatePresentStudents, 5000);
-  updatePresentStudents();
-
-  // Start camera on load
-  startCamera();
+  // Poll slower after repeated failures instead of hammering a struggling server.
+  (function loop() { captureAndSend().finally(function () { setTimeout(loop, 1000 + Math.min(failures, 5) * 1500); }); })();
+  setInterval(refreshRoster, 6000);
+  window.addEventListener('beforeunload', function () { if (stream) stream.getTracks().forEach((t) => t.stop()); });
+  refreshRoster(); startCamera();
+})();
 </script>
 {% endblock %}

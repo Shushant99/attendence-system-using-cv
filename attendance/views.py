@@ -1,499 +1,453 @@
-from django.shortcuts import render, redirect, get_object_or_404
-from django.contrib.auth.decorators import login_required
-from django.http import Http404, StreamingHttpResponse, JsonResponse, HttpResponse
-from django.utils import timezone
+import base64
+import json
+import logging
+from datetime import datetime
+
+import cv2
+import numpy as np
+from django.conf import settings
 from django.contrib import messages
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Q
-from datetime import datetime, timedelta
-import cv2
-import logging
-import csv
-import json
+from django.http import JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_POST
 
+from accounts.permissions import classrooms_for_user, sessions_for_user, students_for_user, teacher_required
+from django.contrib.auth.decorators import login_required
 from students.models import ClassRoom, Student
-from .models import AttendanceSession, AttendanceRecord
-from .face_utils import load_known_faces, recognize_from_frame
-from accounts.permissions import teacher_required, admin_required, can_manage_attendance
+
+from .exports import tabular_response
+from .face_utils import load_known_faces, recognize_faces
+from .notifications import notify_absentees
+from .models import AttendanceChange, AttendanceRecord, AttendanceSession
+from .services import (
+    ensure_records, low_attendance_students, parse_days, set_status, start_date_for, summarize,
+)
 
 logger = logging.getLogger('attendance')
 
-# Global camera instance
-camera = None
-camera_active = True
-CAMERA_INDEX = 0
+MAX_FRAME_BYTES = 4 * 1024 * 1024
+PAGE_SIZE = 20
 
 
+def _session_or_404(request, session_id):
+    return get_object_or_404(
+        sessions_for_user(request.user).select_related('classroom', 'taken_by'), pk=session_id
+    )
 
+
+def _json_error(message, status=400):
+    return JsonResponse({'success': False, 'error': message}, status=status)
+
+
+# ---------------------------------------------------------------------------
+# Session lifecycle
+# ---------------------------------------------------------------------------
 @teacher_required
 def start_attendance(request, classroom_id):
-    """Start a new attendance session."""
-    try:
-        classroom = get_object_or_404(ClassRoom, id=classroom_id)
+    """Start (or resume) today's attendance session for a classroom."""
+    classroom = get_object_or_404(ClassRoom, id=classroom_id)
+    if not classrooms_for_user(request.user).filter(pk=classroom.pk).exists():
+        messages.error(request, 'You are not assigned to this classroom.')
+        return redirect('students:classroom_list')
 
-        # Check teacher is assigned to this classroom (skip check for admins)
-        if not request.user.is_admin():
-            try:
-                assigned = request.user.teacher_profile.assigned_classrooms.all()
-                if classroom not in assigned:
-                    messages.error(request, 'You are not assigned to this classroom.')
-                    return redirect('students:classroom_list')
-            except Exception:
-                messages.error(request, 'Teacher profile not found.')
-                return redirect('students:classroom_list')
+    today = timezone.localdate()
+    existing = AttendanceSession.objects.filter(classroom=classroom, date=today).first()
+    if existing:
+        if existing.is_open:
+            messages.info(request, f'A session for {classroom.name} already exists today. Resuming it.')
+            return redirect('attendance:take_attendance', session_id=existing.id)
+        messages.warning(
+            request, f"Today's session for {classroom.name} has already ended. You can reopen it from here."
+        )
+        return redirect('attendance:attendance_detail', session_id=existing.id)
 
-        # Check if a session already exists for today
-        today = timezone.now().date()
-        existing_session = AttendanceSession.objects.filter(
-            classroom=classroom,
-            date=today
-        ).first()
+    if not Student.objects.filter(classroom=classroom).exists():
+        messages.warning(request, f'{classroom.name} has no students yet. Add students first.')
+        return redirect('students:classroom_list')
 
-        if existing_session:
-            messages.warning(request, f'A session for {classroom.name} already exists today. Resuming it.')
-            return redirect('attendance:take_attendance', session_id=existing_session.id)
+    with transaction.atomic():
+        session = AttendanceSession.objects.create(classroom=classroom, taken_by=request.user, date=today)
+        ensure_records(session)
 
-        # Create new session
-        with transaction.atomic():
-            session = AttendanceSession.objects.create(
-                classroom=classroom,
-                taken_by=request.user,
-            )
-            students = Student.objects.filter(classroom=classroom)
-            for student in students:
-                AttendanceRecord.objects.get_or_create(
-                    session=session,
-                    student=student,
-                    defaults={"status": "ABSENT"},
-                )
+    logger.info('Started session %s for %s by %s', session.id, classroom.name, request.user.username)
+    messages.success(request, f'Attendance session started for {classroom.name}')
+    return redirect('attendance:take_attendance', session_id=session.id)
 
-        logger.info(f"Started attendance session {session.id} for classroom {classroom.name} by {request.user.username}")
-        messages.success(request, f"Attendance session started for {classroom.name}")
-        return redirect("attendance:take_attendance", session_id=session.id)
-
-    except Exception as e:
-        logger.error(f"Error starting attendance session: {e}", exc_info=True)
-        messages.error(request, f"Failed to start attendance session: {str(e)}")
-        return redirect("students:classroom_list")
 
 @teacher_required
 def take_attendance(request, session_id):
-    """Display attendance page with video feed."""
-    try:
-        session = get_object_or_404(AttendanceSession, id=session_id)
-        return render(request, "attendance/take_attendance.html", {"session": session})
-    except Exception as e:
-        logger.error(f"Error in take_attendance: {e}")
-        messages.error(request, "Error loading attendance session")
-        return redirect("attendance:session_report_list")
-@login_required
+    """Live camera page."""
+    session = _session_or_404(request, session_id)
+    if not session.is_open:
+        messages.info(request, 'This session has ended. Reopen it to use the camera again.')
+        return redirect('attendance:attendance_detail', session_id=session.id)
+    ensure_records(session)
+    return render(request, 'attendance/take_attendance.html', {
+        'session': session,
+        'summary': summarize(session.records.all()),
+    })
+
+
+@teacher_required
+@require_POST
 def process_frame(request, session_id):
-    """Receive a frame from browser camera, run face recognition, return annotated frame."""
-    if request.method != 'POST':
-        return JsonResponse({'error': 'POST required'}, status=405)
+    """Receive a browser camera frame, recognise faces, mark matches present.
+
+    Returns the face boxes as JSON; the browser draws them on a canvas overlay.
+    """
+    session = _session_or_404(request, session_id)
+    if not session.is_open:
+        return _json_error('Session has ended.', 409)
+    if len(request.body) > MAX_FRAME_BYTES:
+        return _json_error('Frame too large.', 413)
+
     try:
-        import base64
-        import numpy as np
-
-        data = json.loads(request.body)
-        image_data = data.get('frame', '')
-
-        # Strip data URL prefix
+        payload = json.loads(request.body)
+        image_data = payload.get('frame', '')
         if ',' in image_data:
-            image_data = image_data.split(',')[1]
+            image_data = image_data.split(',', 1)[1]
+        buffer = np.frombuffer(base64.b64decode(image_data), np.uint8)
+        frame = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    except (ValueError, TypeError, AttributeError):
+        return _json_error('Invalid image payload.')
+    if frame is None:
+        return _json_error('Invalid image.')
 
-        # Decode base64 to OpenCV image
-        image_bytes = base64.b64decode(image_data)
-        nparr = np.frombuffer(image_bytes, np.uint8)
-        frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    try:
+        class_student_ids = list(Student.objects.filter(classroom=session.classroom).values_list('pk', flat=True))
+        matrix, ids = load_known_faces(class_student_ids)
+        detections = recognize_faces(frame, matrix, ids)
 
-        if frame is None:
-            return JsonResponse({'error': 'Invalid image'}, status=400)
-
-        known_encodings, known_ids = load_known_faces()
-        student_ids, annotated_frame = recognize_from_frame(frame, known_encodings, known_ids)
-
-        # Update attendance records
-        for sid in student_ids:
-            try:
-                student = Student.objects.get(id=sid)
-                record, created = AttendanceRecord.objects.get_or_create(
-                    session_id=session_id,
-                    student=student,
-                    defaults={'status': 'PRESENT', 'marked_by': None},
-                )
-                if not created and record.status != 'PRESENT':
-                    record.status = 'PRESENT'
-                    record.save(update_fields=['status'])
-            except Student.DoesNotExist:
-                pass
-
-        # Encode annotated frame back to base64
-        ret, buffer = cv2.imencode('.jpg', annotated_frame)
-        annotated_b64 = base64.b64encode(buffer.tobytes()).decode('utf-8')
+        students = {s.pk: s for s in Student.objects.filter(pk__in=[d['student_id'] for d in detections if d['student_id']])}
+        newly_marked, faces = [], []
+        for det in detections:
+            student = None if det.get('spoof') else students.get(det['student_id'])
+            label = student.name if student else ('Spoof suspected' if det.get('spoof') else 'Unknown')
+            if student and not det.get('spoof'):
+                record, _ = AttendanceRecord.objects.get_or_create(session=session, student=student)
+                if record.status == 'ABSENT' and set_status(
+                    record, 'PRESENT', user=None, source='FACE', distance=det['distance']
+                ):
+                    newly_marked.append({'id': student.pk, 'name': student.name, 'roll_no': student.roll_no})
+            faces.append({
+                'box': det['box'],
+                'label': label,
+                'recognized': student is not None,
+                'spoof': bool(det.get('spoof')),
+                'distance': None if det['distance'] is None else round(det['distance'], 3),
+            })
 
         return JsonResponse({
             'success': True,
-            'annotated_frame': f'data:image/jpeg;base64,{annotated_b64}',
+            'faces': faces,
+            'frame_size': [int(frame.shape[1]), int(frame.shape[0])],
+            'newly_marked': newly_marked,
+            'enrolled_in_class': len(set(ids)),
+            'summary': summarize(session.records.all()),
         })
+    except Exception:
+        logger.exception('Error processing frame for session %s', session_id)
+        return _json_error('Could not process frame.', 500)
 
-    except Exception as e:
-        logger.error(f"Error in process_frame: {e}")
-        return JsonResponse({'error': str(e)}, status=500)
 
-
-@login_required
+@teacher_required
+@require_POST
 def end_attendance(request, session_id):
-    """End attendance session."""
-    try:
-        session = get_object_or_404(AttendanceSession, id=session_id)
+    session = _session_or_404(request, session_id)
+    if session.is_open:
+        ensure_records(session)  # anyone with no record is explicitly ABSENT
         session.end_time = timezone.now()
-        session.save()
-       
-        logger.info(f"Ended attendance session {session.id}")
-        messages.success(request, "Attendance session ended")
-        return redirect("attendance:attendance_detail", session_id=session.id)
-    except Exception as e:
-        logger.error(f"Error ending attendance session: {e}")
-        messages.error(request, "Error ending attendance session")
-        return redirect("attendance:session_report_list")
+        session.save(update_fields=['end_time'])
+        logger.info('Ended session %s by %s', session.id, request.user.username)
+        alerts = notify_absentees(session)
+        messages.success(
+            request,
+            'Attendance session ended.' + (f' {alerts} absence alert(s) e-mailed to parents.' if alerts else ''),
+        )
+    return redirect('attendance:attendance_detail', session_id=session.id)
+
+
+@teacher_required
+@require_POST
+def reopen_attendance(request, session_id):
+    session = _session_or_404(request, session_id)
+    if session.date != timezone.localdate() and not request.user.is_admin():
+        messages.error(request, "Only today's session can be reopened (admins can reopen any).")
+        return redirect('attendance:attendance_detail', session_id=session.id)
+    session.end_time = None
+    session.save(update_fields=['end_time'])
+    messages.success(request, 'Session reopened.')
+    return redirect('attendance:take_attendance', session_id=session.id)
+
 
 @teacher_required
 def attendance_detail(request, session_id):
-    """View attendance records for a session."""
-    try:
-        sessions = AttendanceSession.objects.all()
-        if not request.user.is_admin():
-            sessions = sessions.filter(classroom__teachers__user=request.user)
-        session = get_object_or_404(sessions.distinct(), id=session_id)
-        records = session.records.select_related("student").all()
-        return render(
-            request,
-            "attendance/attendance_list.html",
-            {
-                "session": session,
-                "records": records,
-                "status_choices": AttendanceRecord.STATUS_CHOICES,
-            },
-        )
-    except Exception as e:
-        logger.error(f"Error in attendance_detail: {e}")
-        messages.error(request, "Error loading attendance details")
-        return redirect("attendance:session_report_list")
+    """Review and manually edit a session's records."""
+    session = _session_or_404(request, session_id)
+    if session.is_open:
+        ensure_records(session)
+    records = session.records.select_related('student__classroom', 'marked_by')
+    changes = AttendanceChange.objects.filter(record__session=session).select_related(
+        'record__student', 'changed_by'
+    )[:15]
+    return render(request, 'attendance/attendance_list.html', {
+        'session': session,
+        'records': records,
+        'summary': summarize(session.records.all()),
+        'changes': changes,
+        'status_choices': AttendanceRecord.STATUS_CHOICES,
+    })
 
 
 @teacher_required
+@require_POST
 def update_record_status(request, record_id):
-    """Update attendance status for a student."""
-    try:
-        if request.method == "POST":
-            status = request.POST.get("status")
-            if status not in dict(AttendanceRecord.STATUS_CHOICES):
-                return JsonResponse({"success": False, "error": "Invalid status"}, status=400)
+    """Manually change one student's status (AJAX friendly)."""
+    status = request.POST.get('status')
+    if status not in dict(AttendanceRecord.STATUS_CHOICES):
+        return _json_error('Invalid status')
 
-            records = AttendanceRecord.objects.all()
-            if not request.user.is_admin():
-                records = records.filter(session__classroom__teachers__user=request.user)
-            record = get_object_or_404(records.distinct(), id=record_id)
-            old_status = record.status
-            record.status = status
-            record.marked_by = request.user
-            record.save()
-
-            logger.info(f"Updated attendance record {record_id}: {old_status} -> {status} by {request.user.username}")
-            return JsonResponse({"success": True})
-        return JsonResponse({"success": False, "error": "Invalid request method"}, status=400)
-    except Http404:
-        return JsonResponse({"success": False, "error": "Attendance record not found"}, status=404)
-    except Exception as e:
-        logger.error(f"Error updating record status: {e}")
-        return JsonResponse({"success": False, "error": str(e)}, status=500)
+    record = get_object_or_404(
+        AttendanceRecord.objects.filter(session__in=sessions_for_user(request.user)), pk=record_id
+    )
+    changed = set_status(record, status, user=request.user, source='MANUAL')
+    logger.info('Record %s -> %s by %s (changed=%s)', record_id, status, request.user.username, changed)
+    return JsonResponse({
+        'success': True,
+        'changed': changed,
+        'summary': summarize(record.session.records.all()),
+    })
 
 
-@login_required
+@teacher_required
+@require_POST
+def bulk_update_status(request, session_id):
+    """Mark every student in the session Present or Absent in one click."""
+    session = _session_or_404(request, session_id)
+    status = request.POST.get('status')
+    if status not in ('PRESENT', 'ABSENT'):
+        messages.error(request, 'Invalid bulk action.')
+        return redirect('attendance:attendance_detail', session_id=session.id)
+
+    ensure_records(session)
+    changed = 0
+    with transaction.atomic():
+        for record in session.records.all():
+            changed += set_status(record, status, user=request.user, source='BULK')
+    messages.success(request, f'{changed} record(s) marked {status.title()}.')
+    return redirect('attendance:attendance_detail', session_id=session.id)
+
+
+@teacher_required
+@require_GET
 def session_status(request, session_id):
-    """Get session status with present students."""
+    """Live roster data for the camera page."""
+    session = _session_or_404(request, session_id)
+    present = session.records.filter(status='PRESENT').select_related('student').order_by('-timestamp')
+    return JsonResponse({
+        'is_open': session.is_open,
+        'present_students': [
+            {'id': r.id, 'roll_no': r.student.roll_no, 'name': r.student.name} for r in present
+        ],
+        'summary': summarize(session.records.all()),
+    })
+
+
+# ---------------------------------------------------------------------------
+# Reports
+# ---------------------------------------------------------------------------
+def _parse_date(value):
     try:
-        records = (
-            AttendanceRecord.objects.filter(session_id=session_id, status="PRESENT")
-            .select_related("student")
-        )
-        data = [
-            {
-                "id": r.id,
-                "roll_no": r.student.roll_no,
-                "name": r.student.name,
-            }
-            for r in records
-        ]
-        return JsonResponse({"present_students": data})
-    except Exception as e:
-        logger.error(f"Error in session_status: {e}")
-        return JsonResponse({"error": str(e)}, status=500)
+        return datetime.strptime(value, '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return None
 
 
-@login_required
+@teacher_required
 def session_report_list(request):
-    """List all attendance sessions."""
-    try:
-        if request.user.is_admin():
-            sessions = AttendanceSession.objects.select_related(
-                "classroom", "taken_by"
-            ).order_by("-date", "-start_time")
-        else:
-            # Teachers only see sessions for their assigned classrooms
-            try:
-                assigned = request.user.teacher_profile.assigned_classrooms.all()
-                sessions = AttendanceSession.objects.filter(
-                    classroom__in=assigned
-                ).select_related("classroom", "taken_by").order_by("-date", "-start_time")
-            except Exception:
-                sessions = AttendanceSession.objects.none()
+    sessions = sessions_for_user(request.user).select_related('classroom', 'taken_by').annotate(
+        total=Count('records'),
+        present=Count('records', filter=Q(records__status='PRESENT')),
+        late=Count('records', filter=Q(records__status='LATE')),
+    )
 
-        return render(request, "attendance/report_list.html", {"sessions": sessions})
-    except Exception as e:
-        logger.error(f"Error in session_report_list: {e}")
-        messages.error(request, "Error loading attendance reports")
-        return render(request, "attendance/report_list.html", {"sessions": []})
+    classroom_id = request.GET.get('classroom', '')
+    if classroom_id.isdigit():
+        sessions = sessions.filter(classroom_id=int(classroom_id))
+    date_from, date_to = _parse_date(request.GET.get('from')), _parse_date(request.GET.get('to'))
+    if date_from:
+        sessions = sessions.filter(date__gte=date_from)
+    if date_to:
+        sessions = sessions.filter(date__lte=date_to)
 
-@login_required
+    page = Paginator(sessions.order_by('-date', '-start_time'), PAGE_SIZE).get_page(request.GET.get('page'))
+    querystring = request.GET.copy()
+    querystring.pop('page', None)
+    return render(request, 'attendance/report_list.html', {
+        'page': page,
+        'sessions': page,
+        'classrooms': classrooms_for_user(request.user),
+        'classroom_id': int(classroom_id) if classroom_id.isdigit() else None,
+        'export_qs': 'days=30' + (f'&classroom_id={int(classroom_id)}' if classroom_id.isdigit() else ''),
+        'date_from': request.GET.get('from', ''),
+        'date_to': request.GET.get('to', ''),
+        'querystring': querystring.urlencode(),
+    })
+
+
+@teacher_required
 def session_report_detail(request, session_id):
-    """View detailed report for a session."""
-    try:
-        session = get_object_or_404(AttendanceSession, id=session_id)
-        records = session.records.select_related("student").all()
-        return render(
-            request,
-            "attendance/report.html",
-            {"session": session, "records": records},
-        )
-    except Exception as e:
-        logger.error(f"Error in session_report_detail: {e}")
-        messages.error(request, "Error loading report details")
-        return redirect("attendance:session_report_list")
+    session = _session_or_404(request, session_id)
+    records = session.records.select_related('student', 'marked_by')
+    return render(request, 'attendance/report.html', {
+        'session': session,
+        'records': records,
+        'summary': summarize(session.records.all()),
+    })
 
 
-# ===== ANALYTICS & EXPORT FEATURES =====
+# ---------------------------------------------------------------------------
+# Analytics
+# ---------------------------------------------------------------------------
+def _scoped_records(request, days, classroom_id=None):
+    classrooms = classrooms_for_user(request.user)
+    if classroom_id and str(classroom_id).isdigit():
+        classrooms = classrooms.filter(pk=int(classroom_id))
+    return AttendanceRecord.objects.filter(
+        session__date__gte=start_date_for(days), session__classroom__in=classrooms
+    )
+
 
 @teacher_required
 def attendance_analytics(request):
-    """Analytics dashboard with attendance statistics."""
-    try:
-        # Date range filter
-        days = request.GET.get('days', '30')
-        try:
-            days = int(days)
-        except ValueError:
-            days = 30
+    days = parse_days(request.GET.get('days'))
+    classroom_id = request.GET.get('classroom_id', '')
+    records = _scoped_records(request, days, classroom_id)
 
-        start_date = timezone.now().date() - timedelta(days=days)
-        # Scope classrooms by role
-        classroom_id = request.GET.get('classroom_id')
-
-        if request.user.is_admin():
-            
-            classrooms = ClassRoom.objects.filter(id=classroom_id) if classroom_id else ClassRoom.objects.all()
-            
-                
-        else:
-    # Teacher — only assigned classrooms
-            try:
-                classrooms = request.user.teacher_profile.assigned_classrooms.all()
-            except Exception:
-                classrooms = ClassRoom.objects.none()
-        # Query data
-        sessions = AttendanceSession.objects.filter(
-            date__gte=start_date
-        ).select_related('classroom', 'taken_by')
-
-        total_records = AttendanceRecord.objects.filter(
-        session__date__gte=start_date,
-        session__classroom__in=classrooms
+    per_class = (
+        records.values('session__classroom__name')
+        .annotate(
+            total=Count('id'),
+            present=Count('id', filter=Q(status='PRESENT')),
+            absent=Count('id', filter=Q(status='ABSENT')),
+            late=Count('id', filter=Q(status='LATE')),
+            leave=Count('id', filter=Q(status='LEAVE')),
         )
+        .order_by('session__classroom__name')
+    )
+    classroom_stats = [{
+        'name': row['session__classroom__name'],
+        'present': row['present'], 'absent': row['absent'], 'late': row['late'],
+        'leave': row['leave'], 'total': row['total'],
+        'rate': round((row['present'] + row['late']) / row['total'] * 100, 1) if row['total'] else 0,
+    } for row in per_class]
 
-        # Statistics
-        present_count = total_records.filter(status='PRESENT').count()
-        absent_count = total_records.filter(status='ABSENT').count()
-        late_count = total_records.filter(status='LATE').count()
-        leave_count = total_records.filter(status='LEAVE').count()
-        total_count = total_records.count()
-
-        # Attendance rate
-        attendance_rate = (present_count / total_count * 100) if total_count > 0 else 0
-
-        # Per-classroom stats
-        classroom_stats = []
-        for classroom in classrooms:
-            class_records = total_records.filter(session__classroom=classroom)
-            class_present = class_records.filter(status='PRESENT').count()
-            class_total = class_records.count()
-            class_rate = (class_present / class_total * 100) if class_total > 0 else 0
-
-            if class_total > 0:
-                classroom_stats.append({
-                    'name': classroom.name,
-                    'present': class_present,
-                    'absent': class_records.filter(status='ABSENT').count(),
-                    'late': class_records.filter(status='LATE').count(),
-                    'total': class_total,
-                    'rate': round(class_rate, 2)
-                })
-
-        # Attendance trend (daily)
-        daily_data = []
-        for i in range(days, 0, -1):
-            date = (timezone.now().date() - timedelta(days=i))
-            day_records = total_records.filter(session__date=date)
-            day_present = day_records.filter(status='PRESENT').count()
-            if day_records.exists():
-                daily_data.append({
-                    'date': date.strftime('%m-%d'),
-                    'present': day_present,
-                    'total': day_records.count()
-                })
-
-        context = {
-            'present_count': present_count,
-            'absent_count': absent_count,
-            'late_count': late_count,
-            'leave_count': leave_count,
-            'total_count': total_count,
-            'attendance_rate': round(attendance_rate, 2),
-            'classroom_stats': classroom_stats,
-            'daily_data': json.dumps(daily_data),
-            'sessions': sessions,
-            'days': days,
-            'all_classrooms': ClassRoom.objects.all(),   # for admin dropdown
-            'selected_classroom_id': int(classroom_id) if classroom_id else None,
-        }
-
-        return render(request, 'attendance/analytics.html', context)
-
-    except Exception as e:
-        raise e
-        # logger.error(f"Error in attendance_analytics: {e}")
-        # messages.error(request, "Error loading analytics")
-        # return redirect('attendance:session_report_list')
+    return render(request, 'attendance/analytics.html', {
+        'summary': summarize(records),
+        'classroom_stats': classroom_stats,
+        'low_students': low_attendance_students(records)[:15],
+        'days': days,
+        'export_qs': f'days={days}' + (f'&classroom_id={int(classroom_id)}' if classroom_id.isdigit() else ''),
+        'LOW_ATTENDANCE_THRESHOLD': settings.LOW_ATTENDANCE_THRESHOLD,
+        'all_classrooms': classrooms_for_user(request.user),
+        'selected_classroom_id': int(classroom_id) if classroom_id.isdigit() else None,
+    })
 
 
 @teacher_required
+@require_GET
+def analytics_api_data(request):
+    """JSON feed for the analytics charts (status split, per-class rates, daily trend)."""
+    days = parse_days(request.GET.get('days'))
+    records = _scoped_records(request, days, request.GET.get('classroom_id'))
+
+    summary = summarize(records)
+    status_data = {k.upper(): summary[k] for k in ('present', 'absent', 'late', 'leave')}
+
+    classroom_data = {}
+    for row in records.values('session__classroom__name').annotate(
+        total=Count('id'), attended=Count('id', filter=Q(status__in=['PRESENT', 'LATE']))
+    ):
+        classroom_data[row['session__classroom__name']] = {
+            'attended': row['attended'],
+            'total': row['total'],
+            'rate': round(row['attended'] / row['total'] * 100, 1) if row['total'] else 0,
+        }
+
+    trend = [
+        {
+            'date': row['session__date'].isoformat(),
+            'attended': row['attended'],
+            'total': row['total'],
+            'rate': round(row['attended'] / row['total'] * 100, 1) if row['total'] else 0,
+        }
+        for row in records.values('session__date')
+        .annotate(total=Count('id'), attended=Count('id', filter=Q(status__in=['PRESENT', 'LATE'])))
+        .order_by('session__date')
+    ]
+
+    return JsonResponse({
+        'status': 'success',
+        'days': days,
+        'summary': summary,
+        'status_data': status_data,
+        'classroom_data': classroom_data,
+        'trend': trend,
+    })
+
+
+# ---------------------------------------------------------------------------
+# Exports (CSV / Excel / PDF via ?format=)
+# ---------------------------------------------------------------------------
+@teacher_required
 def export_attendance_csv(request):
-    """Export attendance records to CSV."""
-    try:
-        days = request.GET.get('days', '30')
-        try:
-            days = int(days)
-        except ValueError:
-            days = 30
+    days = parse_days(request.GET.get('days'))
+    records = _scoped_records(request, days, request.GET.get('classroom_id')).select_related(
+        'student', 'session__classroom', 'marked_by'
+    ).order_by('-session__date', 'session__classroom__name', 'student__roll_no')
 
-        start_date = timezone.now().date() - timedelta(days=days)
-
-        # Get records
-        records = AttendanceRecord.objects.filter(
-            session__date__gte=start_date
-        ).select_related('student', 'session__classroom', 'marked_by')
-
-        # Create CSV response
-        response = HttpResponse(content_type='text/csv')
-        response['Content-Disposition'] = f'attachment; filename="attendance_{datetime.now().strftime("%Y%m%d_%H%M%S")}.csv"'
-
-        writer = csv.writer(response)
-        writer.writerow([
-            'Date', 'Session Time', 'Classroom', 'Roll No', 'Student Name',
-            'Status', 'Marked By', 'Timestamp'
-        ])
-
-        for record in records:
-            writer.writerow([
-                record.session.date.strftime('%d-%m-%Y'),
-                record.session.start_time.strftime('%H:%M') if record.session.start_time else '',
-                record.session.classroom.name,
-                record.student.roll_no,
-                record.student.name,
-                record.status,
-                record.marked_by.get_full_name() if record.marked_by else 'Auto',
-                record.timestamp.strftime('%d-%m-%Y %H:%M:%S'),
-            ])
-
-        return response
-
-    except Exception as e:
-        logger.error(f"Error in export_attendance_csv: {e}")
-        messages.error(request, "Error exporting CSV")
-        return redirect('attendance:session_report_list')
+    rows = [[
+        r.session.date.strftime('%d-%m-%Y'),
+        timezone.localtime(r.session.start_time).strftime('%H:%M'),
+        r.session.classroom.name,
+        r.student.roll_no,
+        r.student.name,
+        r.status,
+        (r.marked_by.get_full_name() or r.marked_by.username) if r.marked_by else 'Auto',
+    ] for r in records.iterator()]
+    return tabular_response(
+        request, f'attendance_last_{days}_days', f'Attendance - last {days} days',
+        ['Date', 'Session Start', 'Classroom', 'Roll No', 'Student Name', 'Status', 'Marked By'], rows,
+    )
 
 
 @teacher_required
 def export_session_csv(request, session_id):
-    """Export single session to CSV."""
-    try:
-        session = get_object_or_404(AttendanceSession, id=session_id)
-        records = session.records.select_related('student')
-
-        response = HttpResponse(content_type='text/csv')
-        response['Content-Disposition'] = f'attachment; filename="attendance_{session.classroom.name}_{session.date}.csv"'
-
-        writer = csv.writer(response)
-        writer.writerow(['Session Report', session.classroom.name, session.date])
-        writer.writerow([])
-        writer.writerow(['Roll No', 'Student Name', 'Status', 'Timestamp'])
-
-        for record in records:
-            writer.writerow([
-                record.student.roll_no,
-                record.student.name,
-                record.status,
-                record.timestamp.strftime('%H:%M:%S'),
-            ])
-
-        return response
-
-    except Exception as e:
-        logger.error(f"Error in export_session_csv: {e}")
-        messages.error(request, "Error exporting session")
-        return redirect('attendance:session_report_list')
+    session = _session_or_404(request, session_id)
+    rows = [
+        [r.student.roll_no, r.student.name, r.status, timezone.localtime(r.timestamp).strftime('%H:%M:%S')]
+        for r in session.records.select_related('student')
+    ]
+    return tabular_response(
+        request, f'attendance_{session.classroom.name}_{session.date}',
+        f'{session.classroom.name} - {session.date:%d %b %Y}',
+        ['Roll No', 'Student Name', 'Status', 'Last Updated'], rows,
+    )
 
 
 @login_required
-def analytics_api_data(request):
-    """API endpoint for chart data."""
-    try:
-        days = int(request.GET.get('days', 30))
-        start_date = timezone.now().date() - timedelta(days=days)
-
-        # Status breakdown
-        total_records = AttendanceRecord.objects.filter(
-            session__date__gte=start_date
-        )
-
-        status_data = {
-            'PRESENT': total_records.filter(status='PRESENT').count(),
-            'ABSENT': total_records.filter(status='ABSENT').count(),
-            'LATE': total_records.filter(status='LATE').count(),
-            'LEAVE': total_records.filter(status='LEAVE').count(),
-        }
-
-        # Classroom breakdown
-        classroom_data = {}
-        for classroom in ClassRoom.objects.all():
-            class_present = total_records.filter(
-                session__classroom=classroom,
-                status='PRESENT'
-            ).count()
-            class_total = total_records.filter(session__classroom=classroom).count()
-            if class_total > 0:
-                classroom_data[classroom.name] = {
-                    'present': class_present,
-                    'total': class_total,
-                    'rate': round((class_present / class_total * 100), 2)
-                }
-
-        return JsonResponse({
-            'status': 'success',
-            'status_data': status_data,
-            'classroom_data': classroom_data,
-        })
-
-    except Exception as e:
-        logger.error(f"Error in analytics_api_data: {e}")
-        return JsonResponse({'status': 'error', 'message': str(e)})
+def export_student_csv(request, student_id):
+    """A single student's full history - available to staff and to the student's parents."""
+    student = get_object_or_404(students_for_user(request.user).select_related('classroom'), pk=student_id)
+    rows = [
+        [r.session.date.strftime('%d-%m-%Y'), r.status]
+        for r in student.attendance_records.select_related('session').order_by('-session__date')
+    ]
+    return tabular_response(
+        request, f'attendance_{student.roll_no}',
+        f'{student.name} ({student.roll_no}) - {student.classroom.name}', ['Date', 'Status'], rows,
+    )

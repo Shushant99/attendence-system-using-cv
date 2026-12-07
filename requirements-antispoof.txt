@@ -1,0 +1,4 @@
+# Optional: needed only when FACE_ANTI_SPOOFING=True (rejects printed photos / phone screens).
+# Large download (PyTorch). First use also downloads the anti-spoofing model weights.
+-r requirements.txt
+torch>=2.1.2

@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+{% load template_filters %}
+{% block title %}Leave Requests - Smart Attendance{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div><h1><i class="fas fa-umbrella-beach"></i> Leave requests</h1>
+    <p class="text-muted mb-0">{% if is_staff_view %}Review requests from parents{% else %}Your requests and their status{% endif %}</p></div>
+  {% if user.is_parent %}<div class="actions"><a href="{% url 'attendance:leave_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> New request</a></div>{% endif %}
+</div>
+
+<div class="d-flex flex-wrap gap-2 mb-3">
+  <a href="?status=" class="btn btn-sm {% if not status %}btn-primary{% else %}btn-secondary{% endif %}">All</a>
+  {% for value, label in status_choices %}<a href="?status={{ value }}" class="btn btn-sm {% if status == value %}btn-primary{% else %}btn-secondary{% endif %}">{{ label }}</a>{% endfor %}
+</div>
+
+{% if leaves %}
+<div class="card"><div class="table-responsive">
+  <table class="table mb-0 align-middle">
+    <thead><tr><th>Student</th><th>Dates</th><th>Reason</th><th>Status</th><th class="text-end">Action</th></tr></thead>
+    <tbody>
+    {% for leave in leaves %}
+      <tr>
+        <td><strong>{{ leave.student.name }}</strong><div class="small text-muted">{{ leave.student.classroom.name }}{% if is_staff_view %} · by {{ leave.requested_by.get_full_name|default:leave.requested_by.username|default:"—" }}{% endif %}</div></td>
+        <td>{{ leave.start_date|date:"d M" }}{% if leave.end_date != leave.start_date %} – {{ leave.end_date|date:"d M Y" }}{% else %} {{ leave.start_date|date:"Y" }}{% endif %}
+            <div class="small text-muted">{{ leave.day_count }} day{{ leave.day_count|pluralize }}</div></td>
+        <td style="max-width:260px">{{ leave.reason }}{% if leave.review_note %}<div class="small text-muted"><i class="fas fa-comment"></i> {{ leave.review_note }}</div>{% endif %}</td>
+        <td><span class="badge {% if leave.status == 'APPROVED' %}badge-success{% elif leave.status == 'REJECTED' %}badge-danger{% elif leave.status == 'PENDING' %}badge-warning{% else %}badge-info{% endif %}">{{ leave.get_status_display }}</span>
+            {% if leave.reviewed_by %}<div class="small text-muted">{{ leave.reviewed_by.get_full_name|default:leave.reviewed_by.username }}</div>{% endif %}</td>
+        <td class="text-end">
+          {% if leave.status == 'PENDING' %}
+            {% if is_staff_view %}
+            <form method="post" action="{% url 'attendance:leave_review' leave.id %}" class="d-flex flex-column gap-1 align-items-end">
+              {% csrf_token %}
+              <input name="note" class="form-control form-control-sm" placeholder="Note (optional)" maxlength="300" style="min-width:160px">
+              <div class="d-flex gap-1">
+                <button name="decision" value="APPROVED" class="btn btn-sm btn-success" type="submit" data-keep-enabled><i class="fas fa-check"></i> Approve</button>
+                <button name="decision" value="REJECTED" class="btn btn-sm btn-danger" type="submit" data-keep-enabled><i class="fas fa-xmark"></i> Reject</button>
+              </div>
+            </form>
+            {% elif leave.requested_by == user %}
+            <form method="post" action="{% url 'attendance:leave_cancel' leave.id %}" data-confirm="Cancel this request?">{% csrf_token %}
+              <button class="btn btn-sm btn-secondary" type="submit">Cancel</button></form>
+            {% endif %}
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div></div>
+{% else %}
+<div class="card"><div class="card-body empty-state"><i class="fas fa-umbrella-beach"></i>
+  <h5 class="mt-3">No leave requests{% if status %} with status "{{ status|lower }}"{% endif %}</h5></div></div>
+{% endif %}
+{% endblock %}

@@ -4,130 +4,146 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Attendance System{% endblock %}</title>
+    <title>{% block title %}Smart Attendance{% endblock %}</title>
+    <script>
+        (function () {
+            var saved = null;
+            try { saved = localStorage.getItem('theme'); } catch (e) {}
+            var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+            document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+            document.documentElement.dataset.bsTheme = dark ? 'dark' : 'light';
+        })();
+    </script>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎓</text></svg>">
 
-    <!-- Bootstrap CSS -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <!-- Font Awesome -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <!-- Custom CSS -->
     <link rel="stylesheet" href="{% static 'css/styles.css' %}">
-
     {% block extra_css %}{% endblock %}
 </head>
 <body>
-    {% if request.session.impersonator_id %}
-<div style="background:#f59e0b;color:#000;text-align:center;padding:8px;font-weight:500;">
-  ⚠️ You are impersonating <strong>{{ request.user.get_full_name }}</strong>
-  &nbsp;|&nbsp;
-  <a href="{% url 'students:impersonate_stop' %}" style="color:#000;text-decoration:underline;">
-    Stop Impersonating
-  </a>
-</div>
-{% endif %}
+    <a class="skip-link" href="#main-content">Skip to content</a>
 
-    <!-- Navbar -->
-    <nav class="navbar navbar-expand-lg navbar-dark">
+    {% if request.session.impersonator_id %}
+    <div class="impersonation-bar" role="alert">
+        <i class="fas fa-user-secret"></i>
+        You are impersonating <strong>{{ request.user.get_full_name|default:request.user.username }}</strong>
+        <form method="post" action="{% url 'students:impersonate_stop' %}" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn-link-inline">Stop impersonating</button>
+        </form>
+    </div>
+    {% endif %}
+
+    <nav class="navbar navbar-expand-lg navbar-dark" aria-label="Main navigation">
         <div class="container-fluid">
             <a class="navbar-brand" href="{% url 'accounts:dashboard' %}">
                 <i class="fas fa-fingerprint"></i> Smart Attendance
             </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav"
+                    aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation">
                 <span class="navbar-toggler-icon"></span>
             </button>
             <div class="collapse navbar-collapse" id="navbarNav">
-                <ul class="navbar-nav ms-auto">
-                    {% if user.is_authenticated %}
-                        <li class="nav-item dropdown">
-                            <a class="nav-link dropdown-toggle" href="#" id="classroomDropdown" role="button" data-bs-toggle="dropdown">
-                                <i class="fas fa-chalkboard"></i> Classrooms
-                            </a>
-                            <ul class="dropdown-menu">
-                                <li><a class="dropdown-item" href="{% url 'students:classroom_list' %}"><i class="fas fa-list"></i> View</a></li>
-                                <li><a class="dropdown-item" href="{% url 'students:classroom_create' %}"><i class="fas fa-plus"></i> Add</a></li>
-                            </ul>
-                        </li>
+                <ul class="navbar-nav ms-auto align-items-lg-center">
+                {% if user.is_authenticated %}
+                    {% with ns=request.resolver_match.namespace url_name=request.resolver_match.url_name %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if url_name == 'dashboard' or url_name == 'home' %}active{% endif %}"
+                           href="{% url 'accounts:dashboard' %}"><i class="fas fa-house"></i> Dashboard</a>
+                    </li>
 
-                        <li class="nav-item dropdown">
-                            <a class="nav-link dropdown-toggle" href="#" id="studentDropdown" role="button" data-bs-toggle="dropdown">
-                                <i class="fas fa-user-graduate"></i> Students
-                            </a>
-                            <ul class="dropdown-menu">
-                                <li><a class="dropdown-item" href="{% url 'students:student_list' %}"><i class="fas fa-list"></i> View</a></li>
-                                <li><a class="dropdown-item" href="{% url 'students:student_create' %}"><i class="fas fa-plus"></i> Add</a></li>
-                            </ul>
-                        </li>
-
-                        <li class="nav-item dropdown">
-                            <a class="nav-link dropdown-toggle" href="#" id="teacherDropdown" role="button" data-bs-toggle="dropdown">
-                                <i class="fas fa-chalkboard-user"></i> Teachers
-                            </a>
-                            <ul class="dropdown-menu">
-                                <li><a class="dropdown-item" href="{% url 'students:teacher_list' %}"><i class="fas fa-list"></i> View</a></li>
-                                <li><a class="dropdown-item" href="{% url 'students:teacher_create' %}"><i class="fas fa-plus"></i> Add</a></li>
-                            </ul>
-                        </li>
-
-                        <li class="nav-item">
-                            <a class="nav-link" href="{% url 'attendance:session_report_list' %}">
-                                <i class="fas fa-clipboard-check"></i> Attendance
-                            </a>
-                        </li>
-
-                        <li class="nav-item dropdown">
-                            <a class="nav-link dropdown-toggle" href="#" id="userDropdown" role="button" data-bs-toggle="dropdown">
-                                <i class="fas fa-user-circle"></i> {{ user.get_full_name|default:user.username }}
-                            </a>
-                            <ul class="dropdown-menu dropdown-menu-end">
-                                {% if user.is_admin %}
-                                <li><a class="dropdown-item" href="{% url 'accounts:user_list' %}"><i class="fas fa-users-cog"></i> User Management</a></li>
-                                <li><hr class="dropdown-divider"></li>
-                                {% endif %}
-                                <li>
-                                    <a class="dropdown-item text-danger" href="{% url 'accounts:logout' %}">
-                                        <i class="fas fa-sign-out-alt"></i> Logout
-                                    </a>
-                                </li>
-                            </ul>
-                        </li>
-                    {% else %}
-                        <li class="nav-item">
-                            <a class="nav-link" href="{% url 'accounts:login' %}"><i class="fas fa-sign-in-alt"></i> Login</a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link" href="{% url 'accounts:register' %}"><i class="fas fa-user-plus"></i> Register</a>
-                        </li>
+                    {% if user.is_admin or user.is_teacher %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if 'classroom' in url_name %}active{% endif %}"
+                           href="{% url 'students:classroom_list' %}"><i class="fas fa-chalkboard"></i> Classrooms</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if ns == 'students' and 'student' in url_name %}active{% endif %}"
+                           href="{% url 'students:student_list' %}"><i class="fas fa-user-graduate"></i> Students</a>
+                    </li>
                     {% endif %}
+
+                    {% if user.is_admin %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if 'teacher' in url_name %}active{% endif %}"
+                           href="{% url 'students:teacher_list' %}"><i class="fas fa-chalkboard-user"></i> Teachers</a>
+                    </li>
+                    {% endif %}
+
+                    {% if user.is_admin or user.is_teacher %}
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle {% if ns == 'attendance' %}active{% endif %}" href="#"
+                           role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                            <i class="fas fa-clipboard-check"></i> Attendance
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><a class="dropdown-item" href="{% url 'attendance:session_report_list' %}"><i class="fas fa-list"></i> Sessions &amp; Reports</a></li>
+                            <li><a class="dropdown-item" href="{% url 'attendance:analytics' %}"><i class="fas fa-chart-column"></i> Analytics</a></li>
+                            <li><a class="dropdown-item" href="{% url 'attendance:export_csv' %}"><i class="fas fa-file-csv"></i> Export CSV</a></li>
+                        </ul>
+                    </li>
+                    {% endif %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if 'leave' in url_name %}active{% endif %}" href="{% url 'attendance:leave_list' %}"><i class="fas fa-umbrella-beach"></i> Leave</a>
+                    </li>
+                    {% endwith %}
+
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                            <i class="fas fa-user-circle"></i> {{ user.get_full_name|default:user.username }}
+                            <span class="role-pill">{{ user.get_role_display_verbose }}</span>
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            {% if user.is_admin %}
+                            <li><a class="dropdown-item" href="{% url 'accounts:user_list' %}"><i class="fas fa-users-cog"></i> User Management</a></li>
+                            {% endif %}
+                            <li><a class="dropdown-item" href="{% url 'accounts:password_change' %}"><i class="fas fa-key"></i> Change Password</a></li>
+                            <li><hr class="dropdown-divider"></li>
+                            <li>
+                                <form method="post" action="{% url 'accounts:logout' %}">
+                                    {% csrf_token %}
+                                    <button type="submit" class="dropdown-item text-danger"><i class="fas fa-sign-out-alt"></i> Logout</button>
+                                </form>
+                            </li>
+                        </ul>
+                    </li>
+                {% else %}
+                    <li class="nav-item"><a class="nav-link" href="{% url 'accounts:login' %}"><i class="fas fa-sign-in-alt"></i> Login</a></li>
+                    <li class="nav-item"><a class="nav-link" href="{% url 'accounts:register' %}"><i class="fas fa-user-plus"></i> Register</a></li>
+                {% endif %}
+                    <li class="nav-item">
+                        <button type="button" class="nav-link theme-toggle" id="theme-toggle" aria-label="Toggle dark mode" title="Toggle dark mode">
+                            <i class="fas fa-moon"></i>
+                        </button>
+                    </li>
                 </ul>
             </div>
         </div>
     </nav>
 
-    <!-- Messages/Alerts -->
     {% if messages %}
-        <div class="container-fluid">
-            {% for message in messages %}
-                <div class="alert alert-{{ message.tags }} alert-dismissible fade show" role="alert">
-                    <i class="fas fa-{% if message.tags == 'success' %}check-circle{% elif message.tags == 'danger' %}exclamation-circle{% else %}info-circle{% endif %}"></i>
-                    {{ message }}
-                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-                </div>
-            {% endfor %}
+    <div class="container-fluid toast-stack" aria-live="polite">
+        {% for message in messages %}
+        <div class="alert alert-{{ message.tags }} alert-dismissible fade show" role="alert">
+            <i class="fas fa-{% if message.tags == 'success' %}check-circle{% elif message.tags == 'danger' %}exclamation-circle{% elif message.tags == 'warning' %}triangle-exclamation{% else %}info-circle{% endif %}"></i>
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
         </div>
+        {% endfor %}
+    </div>
     {% endif %}
 
-    <!-- Main Content -->
-    <div class="container-main">
+    <main class="container-main" id="main-content">
         {% block content %}{% endblock %}
-    </div>
+    </main>
 
-    <!-- Footer -->
     <footer class="footer">
-        <i class="fas fa-copyright"></i> 2025 Smart Attendance System | IoT & Cybersecurity Lab
+        <i class="fas fa-copyright"></i> {% now "Y" %} Smart Attendance System
     </footer>
 
-    <!-- Bootstrap JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="{% static 'js/attendance.js' %}"></script>
     {% block extra_js %}{% endblock %}
 </body>
 </html>

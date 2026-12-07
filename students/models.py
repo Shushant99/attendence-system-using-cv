@@ -20,6 +20,14 @@ class Student(models.Model):
     name = models.CharField(max_length=100)
     classroom = models.ForeignKey(ClassRoom, on_delete=models.CASCADE, related_name='students')
     photo = models.ImageField(upload_to='student_photos/', blank=True)
+    parents = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        blank=True,
+        related_name='children',
+        limit_choices_to={'role': 'PARENT'},
+        help_text='Parent accounts that may view this student\'s attendance.',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, null=True)
 
     class Meta:
         ordering = ['roll_no']

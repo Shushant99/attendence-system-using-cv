@@ -11,6 +11,13 @@
         </div>
     </div>
 
+    <form method="get" class="card filter-bar mb-3">
+        <div class="field" style="flex:2"><label for="q">Search</label><input id="q" name="q" value="{{ query }}" class="form-control" placeholder="Username, name or email"></div>
+        <div class="field"><label for="role">Role</label><select id="role" name="role" class="form-control"><option value="">All roles</option>
+            {% for value, label in role_choices %}<option value="{{ value }}" {% if role == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+        <div><button class="btn btn-primary" type="submit"><i class="fas fa-search"></i> Filter</button></div>
+    </form>
+
     {% if users %}
     <div class="card">
         <div class="table-responsive">

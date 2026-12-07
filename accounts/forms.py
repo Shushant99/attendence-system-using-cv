@@ -1,5 +1,6 @@
 from django import forms
-from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.forms import AuthenticationForm, PasswordChangeForm
+from django.contrib.auth.password_validation import validate_password
 from .models import User
 
 class LoginForm(AuthenticationForm):
@@ -56,6 +57,12 @@ class RegisterForm(forms.ModelForm):
                 self.add_error('password_confirm', 'Passwords do not match')
         return cleaned_data
 
+    def clean_password(self):
+        password = self.cleaned_data.get('password')
+        if password:
+            validate_password(password)  # enforce AUTH_PASSWORD_VALIDATORS on public sign-up
+        return password
+
     def clean_username(self):
         username = self.cleaned_data.get('username')
         if username:
@@ -81,3 +88,12 @@ class RegisterForm(forms.ModelForm):
         if commit:
             user.save()
         return user
+
+
+class StyledPasswordChangeForm(PasswordChangeForm):
+    """Self-service password change with the project's form styling."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for field in self.fields.values():
+            field.widget.attrs.setdefault('class', 'form-control')

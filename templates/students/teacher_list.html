@@ -69,9 +69,12 @@
                                                 </a>
                                             </li>
                                             <li>
-                                                <a class="dropdown-item" href="{% url 'students:teacher_impersonate' teacher.id %}">
-                                                    <i class="fas fa-user-secret text-success me-2"></i> Impersonate
-                                                </a>
+                                                <form method="post" action="{% url 'students:teacher_impersonate' teacher.id %}">
+                                                    {% csrf_token %}
+                                                    <button type="submit" class="dropdown-item">
+                                                        <i class="fas fa-user-secret text-success me-2"></i> Impersonate
+                                                    </button>
+                                                </form>
                                             </li>
                                             <li><hr class="dropdown-divider"></li>
                                             <li>

@@ -33,10 +33,18 @@
                         </div>
 
                         <div class="mb-3">
-                            <label for="{{ form.photo.id_for_label }}" class="form-label">Photo *</label>
+                            <label for="{{ form.photo.id_for_label }}" class="form-label">Face photo</label>
                             {{ form.photo }}
-                            <small class="text-muted d-block mt-2">Upload a clear face photo (JPG, PNG)</small>
+                            <img id="photo-preview" alt="Selected photo preview" hidden style="max-width:140px;border-radius:8px;margin-top:.75rem">
+                            <small class="text-muted d-block mt-2">Clear, well-lit, front-facing photo (JPG, PNG, WebP, max 5 MB). It is deleted once the face data is extracted. You can add more angles later from the student's page.</small>
                             {% if form.photo.errors %}<div class="text-danger mt-1">{{ form.photo.errors }}</div>{% endif %}
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="{{ form.parents.id_for_label }}" class="form-label">{{ form.parents.label }}</label>
+                            {{ form.parents }}
+                            <small class="text-muted d-block mt-1">{{ form.parents.help_text }} Create parent accounts via Register, then set their role in User Management.</small>
+                            {% if form.parents.errors %}<div class="text-danger mt-1">{{ form.parents.errors }}</div>{% endif %}
                         </div>
 
                         <div class="d-grid gap-2 d-md-flex justify-content-md-end">

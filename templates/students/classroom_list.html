@@ -1,59 +1,46 @@
 {% extends 'base.html' %}
-
-{% block title %}Classrooms - Attendance System{% endblock %}
+{% block title %}Classrooms - Smart Attendance{% endblock %}
 
 {% block content %}
-<div class="container">
-    <div class="row mb-4">
-        <div class="col-md-8">
-            <h1><i class="fas fa-chalkboard"></i> Classrooms</h1>
-        </div>
-        <div class="col-md-4 text-end">
-            <a href="{% url 'students:classroom_create' %}" class="btn btn-primary">
-                <i class="fas fa-plus"></i> Add Classroom
-            </a>
-        </div>
-    </div>
-
-    {% if classrooms %}
-        <div class="row">
-            {% for classroom in classrooms %}
-                <div class="col-md-4 mb-4">
-                    <div class="card">
-                        <div class="card-body">
-                            <h5 class="card-title"><i class="fas fa-door-open"></i> {{ classroom.name }}</h5>
-                            <p class="card-text text-muted">
-                                <strong>Students:</strong> {{ classroom.student_set.count }}
-                            </p>
-                            <div class="d-grid gap-2">
-                                <a href="{% url 'attendance:start_session' classroom.id %}" class="btn btn-success">
-                                    <i class="fas fa-video"></i> Take Attendance
-                                </a>
-                                <div class="d-flex gap-2">
-                                    <a href="{% url 'students:classroom_update' classroom.id %}" class="btn btn-sm btn-warning flex-grow-1">
-                                        <i class="fas fa-edit"></i> Edit
-                                    </a>
-                                    <a href="{% url 'students:classroom_delete' classroom.id %}" class="btn btn-sm btn-danger">
-                                        <i class="fas fa-trash"></i>
-                                    </a>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            {% endfor %}
-        </div>
-    {% else %}
-        <div class="card">
-            <div class="card-body empty-state">
-                <i class="fas fa-inbox"></i>
-                <h5 class="mt-3">No classrooms yet</h5>
-                <p class="text-muted">Create your first classroom to get started</p>
-                <a href="{% url 'students:classroom_create' %}" class="btn btn-primary mt-3">
-                    <i class="fas fa-plus"></i> Create Classroom
-                </a>
-            </div>
-        </div>
-    {% endif %}
+<div class="page-header">
+  <div><h1><i class="fas fa-chalkboard"></i> Classrooms</h1>
+    <p class="text-muted mb-0">{% if user.is_admin %}All classrooms{% else %}Classrooms assigned to you{% endif %}</p></div>
+  {% if user.is_admin %}
+  <div class="actions"><a href="{% url 'students:classroom_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Add Classroom</a></div>
+  {% endif %}
 </div>
+
+{% if classrooms %}
+<div class="row g-4">
+  {% for classroom in classrooms %}
+  <div class="col-md-6 col-xl-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <h5 class="card-title"><i class="fas fa-door-open"></i> {{ classroom.name }}</h5>
+        <p class="text-muted"><i class="fas fa-users"></i> {{ classroom.student_total }} student{{ classroom.student_total|pluralize }}</p>
+        <div class="d-grid gap-2">
+          <a href="{% url 'attendance:start_session' classroom.id %}" class="btn btn-success"><i class="fas fa-video"></i> Take Attendance</a>
+          <a href="{% url 'students:student_list' %}?classroom={{ classroom.id }}" class="btn btn-secondary btn-sm"><i class="fas fa-list"></i> View students</a>
+          {% if user.is_admin %}
+          <div class="d-flex gap-2">
+            <a href="{% url 'students:classroom_update' classroom.id %}" class="btn btn-sm btn-warning flex-grow-1"><i class="fas fa-edit"></i> Edit</a>
+            <a href="{% url 'students:classroom_delete' classroom.id %}" class="btn btn-sm btn-danger" aria-label="Delete {{ classroom.name }}"><i class="fas fa-trash"></i></a>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card"><div class="card-body empty-state">
+  <i class="fas fa-inbox"></i>
+  <h5 class="mt-3">No classrooms yet</h5>
+  {% if user.is_admin %}
+  <p class="text-muted">Create your first classroom to get started</p>
+  <a href="{% url 'students:classroom_create' %}" class="btn btn-primary mt-2"><i class="fas fa-plus"></i> Create Classroom</a>
+  {% else %}<p class="text-muted">No classrooms are assigned to you yet. Ask an administrator.</p>{% endif %}
+</div></div>
+{% endif %}
 {% endblock %}

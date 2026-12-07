@@ -1,137 +1,130 @@
 {% extends 'base.html' %}
-
-{% block title %}Attendance Records - Attendance System{% endblock %}
+{% load template_filters %}
+{% block title %}Attendance - {{ session.classroom.name }} {{ session.date }}{% endblock %}
 
 {% block content %}
-<div class="container">
-    <div class="row mb-4">
-        <div class="col-md-8">
-            <h1><i class="fas fa-clipboard-check"></i> Attendance Records</h1>
-            <p class="text-muted">Session: <strong>{{ session.name }}</strong> | Date: <strong>{{ session.date|date:"d M Y" }}</strong></p>
-        </div>
-        <div class="col-md-4 text-end">
-            <a href="{% url 'attendance:session_report_list' %}" class="btn btn-secondary">
-                <i class="fas fa-arrow-left"></i> Back
-            </a>
-        </div>
-    </div>
-
-    <div class="card">
-        <div class="table-responsive">
-            <table class="table table-hover mb-0">
-                <thead>
-                    <tr>
-                        <th><i class="fas fa-user"></i> Student Name</th>
-                        <th><i class="fas fa-id-card"></i> Roll No</th>
-                        <th><i class="fas fa-door-open"></i> Classroom</th>
-                        <th><i class="fas fa-check"></i> Status</th>
-                        <th>Update</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for record in records %}
-                        <tr>
-                            <td>{{ record.student.name }}</td>
-                            <td>{{ record.student.roll_no }}</td>
-                            <td>{{ record.student.classroom.name }}</td>
-                            <td>
-                                <span data-status="{{ record.status }}" class="badge attendance-status
-                                    {% if record.status == 'PRESENT' %}bg-success
-                                    {% elif record.status == 'ABSENT' %}bg-danger
-                                    {% elif record.status == 'LATE' %}bg-warning text-dark
-                                    {% else %}bg-info{% endif %}">
-                                    {{ record.get_status_display }}
-                                </span>
-                            </td>
-                            <td>
-                                <form class="attendance-status-form d-flex gap-2"
-                                      method="post"
-                                      action="{% url 'attendance:update_record_status' record.id %}">
-                                    {% csrf_token %}
-                                    <select name="status" class="form-select form-select-sm" aria-label="Status for {{ record.student.name }}">
-                                        {% for value, label in status_choices %}
-                                            <option value="{{ value }}" {% if record.status == value %}selected{% endif %}>{{ label }}</option>
-                                        {% endfor %}
-                                    </select>
-                                    <button type="submit" class="btn btn-sm btn-primary">Save</button>
-                                </form>
-                                <small class="status-feedback" role="status"></small>
-                            </td>
-                        </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <div class="row mt-4">
-        <div class="col-md-12">
-            <div class="card">
-                <div class="card-body">
-                    <h5>Summary</h5>
-                    <div class="row">
-                        <div class="col-md-4">
-                            <div class="text-center">
-                                <h3 class="text-info">{{ records.count }}</h3>
-                                <p>Total Students</p>
-                            </div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="text-center">
-                                {% load template_filters %}
-                                <h3 id="present-count" class="text-success">{{ records|present_count }}</h3>
-                                <p>Present</p>
-                            </div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="text-center">
-                                {% load template_filters %}
-                                <h3 id="absent-count" class="text-danger">{{ records|absent_count }}</h3>
-                                <p>Absent</p>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
+<div class="page-header">
+  <div>
+    <h1><i class="fas fa-clipboard-check"></i> {{ session.classroom.name }}</h1>
+    <p class="text-muted mb-0">{{ session.date|date:"D, d M Y" }} ·
+      {% if session.is_open %}<span class="badge badge-info"><i class="fas fa-circle fa-beat-fade"></i> In progress</span>
+      {% else %}<span class="badge badge-success">Ended {{ session.end_time|time:"H:i" }}</span>{% endif %}</p>
+  </div>
+  <div class="actions">
+    {% if session.is_open %}
+      <a href="{% url 'attendance:take_attendance' session.id %}" class="btn btn-success"><i class="fas fa-video"></i> Open camera</a>
+      <form method="post" action="{% url 'attendance:end_attendance' session.id %}" data-confirm="End this session?">{% csrf_token %}
+        <button class="btn btn-danger" type="submit"><i class="fas fa-stop"></i> End session</button></form>
+    {% else %}
+      <form method="post" action="{% url 'attendance:reopen_attendance' session.id %}">{% csrf_token %}
+        <button class="btn btn-success" type="submit"><i class="fas fa-rotate-left"></i> Reopen</button></form>
+    {% endif %}
+    {% url 'attendance:export_session_csv' session.id as export_url %}{% include 'partials/export_menu.html' with url=export_url %}
+    <a href="{% url 'attendance:session_report_list' %}" class="btn btn-primary"><i class="fas fa-arrow-left"></i> Back</a>
+  </div>
 </div>
-<script>
-  document.querySelectorAll('.attendance-status-form').forEach((form) => {
-    form.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const button = form.querySelector('button[type="submit"]');
-      const feedback = form.nextElementSibling;
-      button.disabled = true;
-      feedback.textContent = 'Saving...';
 
+<div class="row g-3 mb-4">
+  <div class="col-6 col-lg-3"><div class="card stat-card"><div class="stat-icon tone-info"><i class="fas fa-users"></i></div>
+    <div><div class="stat-value" id="count-total">{{ summary.total }}</div><div class="stat-label">Students</div></div></div></div>
+  <div class="col-6 col-lg-3"><div class="card stat-card"><div class="stat-icon tone-success"><i class="fas fa-check"></i></div>
+    <div><div class="stat-value" id="present-count">{{ summary.present }}</div><div class="stat-label">Present</div></div></div></div>
+  <div class="col-6 col-lg-3"><div class="card stat-card"><div class="stat-icon tone-danger"><i class="fas fa-xmark"></i></div>
+    <div><div class="stat-value" id="absent-count">{{ summary.absent }}</div><div class="stat-label">Absent</div></div></div></div>
+  <div class="col-6 col-lg-3"><div class="card stat-card"><div class="stat-icon tone-warning"><i class="fas fa-clock"></i></div>
+    <div><div class="stat-value"><span id="late-count">{{ summary.late }}</span> / <span id="leave-count">{{ summary.leave }}</span></div><div class="stat-label">Late / Leave</div></div></div></div>
+</div>
+
+<div class="card">
+  <div class="card-header d-flex flex-wrap gap-2 justify-content-between align-items-center">
+    <span><i class="fas fa-list-check"></i> Records</span>
+    <div class="d-flex flex-wrap gap-2 align-items-center no-print">
+      <input type="search" class="form-control form-control-sm" style="width:200px" placeholder="Filter students…" data-table-filter="#records-table" aria-label="Filter students">
+      <form method="post" action="{% url 'attendance:bulk_update_status' session.id %}" class="d-inline" data-confirm="Mark ALL students Present?">{% csrf_token %}
+        <input type="hidden" name="status" value="PRESENT"><button class="btn btn-sm btn-success" type="submit">All present</button></form>
+      <form method="post" action="{% url 'attendance:bulk_update_status' session.id %}" class="d-inline" data-confirm="Mark ALL students Absent?">{% csrf_token %}
+        <input type="hidden" name="status" value="ABSENT"><button class="btn btn-sm btn-danger" type="submit">All absent</button></form>
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover mb-0 align-middle" id="records-table">
+      <thead><tr><th>Roll No</th><th>Student</th><th>Status</th><th>Marked by</th><th>Update</th></tr></thead>
+      <tbody>
+      {% for record in records %}
+        <tr>
+          <td>{{ record.student.roll_no }}</td>
+          <td><a href="{% url 'students:student_detail' record.student.id %}">{{ record.student.name }}</a></td>
+          <td><span data-status="{{ record.status }}" class="badge attendance-status {{ record.status|status_badge }}">{{ record.get_status_display }}</span></td>
+          <td class="text-muted small">{% if record.status == 'ABSENT' and not record.marked_by %}—{% elif record.marked_by %}{{ record.marked_by.get_full_name|default:record.marked_by.username }}{% else %}<i class="fas fa-robot"></i> Face recognition{% endif %}</td>
+          <td>
+            <form class="attendance-status-form d-flex gap-2" data-ajax method="post" action="{% url 'attendance:update_record_status' record.id %}">
+              {% csrf_token %}
+              <select name="status" class="form-select form-select-sm" style="min-width:110px" aria-label="Status for {{ record.student.name }}">
+                {% for value, label in status_choices %}<option value="{{ value }}" {% if record.status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+              </select>
+              <button type="submit" class="btn btn-sm btn-primary">Save</button>
+            </form>
+            <small class="status-feedback" role="status"></small>
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="5" class="empty-state">No students in this classroom.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card mt-4">
+  <div class="card-header"><i class="fas fa-clock-rotate-left"></i> Recent changes (audit trail)</div>
+  <div class="card-body">
+    <ul class="audit-list">
+      {% for c in changes %}
+        <li><strong>{{ c.record.student.name }}</strong>:
+          <span class="badge {{ c.old_status|status_badge }}">{{ c.old_status }}</span> →
+          <span class="badge {{ c.new_status|status_badge }}">{{ c.new_status }}</span>
+          <span class="text-muted">by {% if c.changed_by %}{{ c.changed_by.get_full_name|default:c.changed_by.username }}{% else %}face recognition{% endif %}
+          · {{ c.get_source_display }} · {{ c.changed_at|date:"H:i:s" }}</span></li>
+      {% empty %}<li class="text-muted">No changes recorded yet.</li>{% endfor %}
+    </ul>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  const BADGES = { PRESENT: 'badge-success', ABSENT: 'badge-danger', LATE: 'badge-warning', LEAVE: 'badge-info' };
+  document.querySelectorAll('.attendance-status-form').forEach((form) => {
+    const select = form.querySelector('select');
+    const button = form.querySelector('button[type="submit"]');
+    const feedback = form.nextElementSibling;
+    async function save(event) {
+      if (event) event.preventDefault();
+      button.disabled = true; feedback.className = 'status-feedback text-muted'; feedback.textContent = 'Saving…';
       try {
         const response = await fetch(form.action, {
-          method: 'POST',
-          headers: { 'X-Requested-With': 'XMLHttpRequest' },
-          body: new FormData(form)
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: new FormData(form),
         });
         const result = await response.json();
-        if (!response.ok || !result.success) {
-          throw new Error(result.error || 'Could not update attendance.');
-        }
-        const status = form.querySelector('[name="status"]');
+        if (!response.ok || !result.success) throw new Error(result.error || 'Could not update attendance.');
         const badge = form.closest('tr').querySelector('.attendance-status');
-        badge.textContent = status.options[status.selectedIndex].text;
-        badge.dataset.status = status.value;
-        badge.className = `badge attendance-status bg-${status.value === 'PRESENT' ? 'success' : status.value === 'ABSENT' ? 'danger' : status.value === 'LATE' ? 'warning text-dark' : 'info'}`;
-        document.getElementById('present-count').textContent =
-          document.querySelectorAll('.attendance-status[data-status="PRESENT"]').length;
-        document.getElementById('absent-count').textContent =
-          document.querySelectorAll('.attendance-status[data-status="ABSENT"]').length;
-        feedback.textContent = 'Saved';
+        badge.textContent = select.options[select.selectedIndex].text;
+        badge.dataset.status = select.value;
+        badge.className = 'badge attendance-status ' + BADGES[select.value];
+        const s = result.summary;
+        document.getElementById('present-count').textContent = s.present;
+        document.getElementById('absent-count').textContent = s.absent;
+        document.getElementById('late-count').textContent = s.late;
+        document.getElementById('leave-count').textContent = s.leave;
+        feedback.className = 'status-feedback text-success'; feedback.textContent = 'Saved';
+        setTimeout(() => { feedback.textContent = ''; }, 2000);
       } catch (error) {
-        feedback.textContent = error.message;
-        feedback.classList.add('text-danger');
-      } finally {
-        button.disabled = false;
-      }
-    });
+        feedback.className = 'status-feedback text-danger'; feedback.textContent = error.message;
+      } finally { button.disabled = false; }
+    }
+    form.addEventListener('submit', save);
+    select.addEventListener('change', () => save());   // auto-save as soon as the status changes
   });
 </script>
 {% endblock %}

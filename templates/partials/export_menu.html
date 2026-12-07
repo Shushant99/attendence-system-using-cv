@@ -1,0 +1,11 @@
+{# usage: {% include 'partials/export_menu.html' with url=export_url qs='days=30' %} #}
+<div class="dropdown d-inline-block no-print">
+  <button class="btn btn-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+    <i class="fas fa-download"></i> {{ label|default:"Export" }}
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><a class="dropdown-item" href="{{ url }}?{% if qs %}{{ qs }}&{% endif %}format=xlsx"><i class="fas fa-file-excel text-success"></i> Excel (.xlsx)</a></li>
+    <li><a class="dropdown-item" href="{{ url }}?{% if qs %}{{ qs }}&{% endif %}format=pdf"><i class="fas fa-file-pdf text-danger"></i> PDF</a></li>
+    <li><a class="dropdown-item" href="{{ url }}?{% if qs %}{{ qs }}&{% endif %}format=csv"><i class="fas fa-file-csv text-primary"></i> CSV</a></li>
+  </ul>
+</div>

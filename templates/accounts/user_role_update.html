@@ -9,13 +9,13 @@
             <h1 class="h4 mb-0"><i class="fas fa-user-tag"></i> Change User Role</h1>
         </div>
         <div class="card-body">
-            <p>Choose a role for <strong>{{ user.username }}</strong>.</p>
+            <p>Choose a role for <strong>{{ target_user.username }}</strong>.</p>
             <form method="post">
                 {% csrf_token %}
                 <label for="role" class="form-label">Role</label>
                 <select id="role" name="role" class="form-select mb-3" required>
                     {% for value, label in role_choices %}
-                    <option value="{{ value }}" {% if user.role == value %}selected{% endif %}>{{ label }}</option>
+                    <option value="{{ value }}" {% if target_user.role == value %}selected{% endif %}>{{ label }}</option>
                     {% endfor %}
                 </select>
                 <div class="d-flex gap-2">

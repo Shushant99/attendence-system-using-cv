@@ -1,0 +1,89 @@
+{% extends 'base.html' %}
+{% load template_filters %}
+{% block title %}{{ student.name }} - Smart Attendance{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div class="d-flex align-items-center gap-3">
+    <span class="avatar avatar-lg">{{ student.name|first|upper }}</span>
+    <div>
+      <h1>{{ student.name }}</h1>
+      <p class="text-muted mb-0">Roll {{ student.roll_no }} · {{ student.classroom.name }}</p>
+    </div>
+  </div>
+  <div class="actions">
+    {% url 'attendance:export_student_csv' student.id as export_url %}{% include 'partials/export_menu.html' with url=export_url %}
+    {% if user.is_parent %}<a href="{% url 'attendance:leave_create' %}?student={{ student.id }}" class="btn btn-success"><i class="fas fa-umbrella-beach"></i> Request leave</a>{% endif %}
+    {% if can_manage %}<a href="{% url 'students:student_update' student.id %}" class="btn btn-warning"><i class="fas fa-edit"></i> Edit</a>{% endif %}
+    {% if not user.is_parent %}<a href="{% url 'students:student_list' %}" class="btn btn-primary"><i class="fas fa-arrow-left"></i> Back</a>
+    {% else %}<a href="{% url 'accounts:dashboard' %}" class="btn btn-primary"><i class="fas fa-arrow-left"></i> Back</a>{% endif %}
+  </div>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-6 col-lg-3"><div class="card stat-card"><div class="stat-icon tone-info"><i class="fas fa-percent"></i></div>
+    <div><div class="stat-value rate-text {{ summary.rate|rate_class }}">{{ summary.rate }}%</div><div class="stat-label">Attendance rate</div></div></div></div>
+  <div class="col-6 col-lg-3"><div class="card stat-card"><div class="stat-icon tone-success"><i class="fas fa-check"></i></div>
+    <div><div class="stat-value">{{ summary.present }}</div><div class="stat-label">Present</div></div></div></div>
+  <div class="col-6 col-lg-3"><div class="card stat-card"><div class="stat-icon tone-danger"><i class="fas fa-xmark"></i></div>
+    <div><div class="stat-value">{{ summary.absent }}</div><div class="stat-label">Absent</div></div></div></div>
+  <div class="col-6 col-lg-3"><div class="card stat-card"><div class="stat-icon tone-warning"><i class="fas fa-clock"></i></div>
+    <div><div class="stat-value">{{ summary.late }}</div><div class="stat-label">Late · {{ summary.leave }} on leave</div></div></div></div>
+</div>
+
+<div class="row g-4">
+  <div class="col-lg-7">
+    <div class="card">
+      <div class="card-header"><i class="fas fa-calendar-check"></i> Recent attendance</div>
+      <div class="table-responsive"><table class="table mb-0">
+        <thead><tr><th>Date</th><th>Status</th></tr></thead>
+        <tbody>
+        {% for r in recent_records %}
+          <tr><td>{{ r.session.date|date:"D, d M Y" }}</td><td><span class="badge {{ r.status|status_badge }}">{{ r.get_status_display }}</span></td></tr>
+        {% empty %}<tr><td colspan="2" class="empty-state">No attendance recorded yet.</td></tr>{% endfor %}
+        </tbody></table></div>
+    </div>
+  </div>
+
+  <div class="col-lg-5">
+    {% if not user.is_parent %}
+    <div class="card mb-4">
+      <div class="card-header"><i class="fas fa-face-smile"></i> Face recognition</div>
+      <div class="card-body">
+        {% if sample_count %}
+          <p><span class="badge badge-success"><i class="fas fa-check"></i> Enrolled</span>
+          <span class="text-muted ms-2">{{ sample_count }} face sample{{ sample_count|pluralize }}</span></p>
+          {% if sample_count < 3 %}<p class="small text-muted">Tip: 3–5 samples (different angles/lighting) make recognition noticeably more reliable.</p>{% endif %}
+        {% else %}
+          <p><span class="badge badge-danger"><i class="fas fa-xmark"></i> Not enrolled</span></p>
+          <p class="small text-muted">This student cannot be recognised by the camera until a photo with a clear face is uploaded.</p>
+        {% endif %}
+
+        {% if can_manage %}
+        <form method="post" action="{% url 'students:student_add_samples' student.id %}" enctype="multipart/form-data" class="mb-3">
+          {% csrf_token %}
+          <label class="form-label" for="images">Add face photos</label>
+          <input type="file" id="images" name="images" accept="image/*" multiple class="form-control mb-2" required>
+          <button class="btn btn-primary btn-sm" type="submit"><i class="fas fa-upload"></i> Upload &amp; enroll</button>
+          <div class="form-text">Photos are deleted right after the face data is extracted.</div>
+        </form>
+        {% if sample_count %}
+        <form method="post" action="{% url 'students:student_reset_face' student.id %}" data-confirm="Remove all face data for {{ student.name }}?">
+          {% csrf_token %}<button class="btn btn-sm btn-danger" type="submit"><i class="fas fa-eraser"></i> Remove face data</button>
+        </form>
+        {% endif %}
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <div class="card-header"><i class="fas fa-people-roof"></i> Parents / guardians</div>
+      <ul class="list-group list-group-flush">
+        {% for p in parents %}<li class="list-group-item">{{ p.get_full_name|default:p.username }} <small class="text-muted">{{ p.email }}</small></li>
+        {% empty %}<li class="list-group-item text-muted">No parent account linked.</li>{% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,126 +1,75 @@
 {% extends 'base.html' %}
-
-{% block title %}Students - Smart Attendance System{% endblock %}
+{% block title %}Students - Smart Attendance{% endblock %}
 
 {% block content %}
-<div class="container-main">
-  <!-- Header -->
-  <div class="d-flex align-items-center justify-content-between mb-4">
-    <div>
-      <h1><i class="fas fa-user-graduate"></i> Students</h1>
-      <p class="text-muted">Manage student records and information</p>
-    </div>
-    <a href="{% url 'students:student_create' %}" class="btn btn-primary">
-      <i class="fas fa-plus"></i> Add New Student
-    </a>
+<div class="page-header">
+  <div><h1><i class="fas fa-user-graduate"></i> Students</h1>
+    <p class="text-muted mb-0">{{ page.paginator.count }} student{{ page.paginator.count|pluralize }}</p></div>
+  {% if user.is_admin %}
+  <div class="actions">
+    <a href="{% url 'students:student_import' %}" class="btn btn-secondary"><i class="fas fa-file-import"></i> Import</a>
+    <a href="{% url 'students:student_create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Add Student</a>
   </div>
+  {% endif %}
+</div>
 
-  {% if students %}
-  <div class="card">
-    <div class="table-responsive">
-      <table class="table mb-0">
-        <thead>
-          <tr>
-            <th><i class="fas fa-id-card"></i> Roll No</th>
-            <th><i class="fas fa-user"></i> Name</th>
-            <th><i class="fas fa-door-open"></i> Classroom</th>
-            <th><i class="fas fa-image"></i> Photo</th>
-            <th style="text-align: center">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for student in students %}
-          <tr>
-            <td>
-              <strong>{{ student.roll_no }}</strong>
-            </td>
-            <td>
-              <div class="d-flex align-items-center gap-3">
-                {% if student.photo %}
-                <img
-                  src="{{ student.photo.url }}"
-                  alt="{{ student.name }}"
-                  style="
-                    width: 40px;
-                    height: 40px;
-                    border-radius: 50%;
-                    object-fit: cover;
-                    box-shadow: var(--shadow-md);
-                  "
-                />
-                {% else %}
-                <div
-                  style="
-                    width: 40px;
-                    height: 40px;
-                    border-radius: 50%;
-                    background: linear-gradient(
-                      135deg,
-                      var(--secondary) 0%,
-                      var(--accent) 100%
-                    );
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: white;
-                    font-weight: 600;
-                  "
-                >
-                  {{ student.name|first }}
-                </div>
-                {% endif %}
-                <span>{{ student.name }}</span>
-              </div>
-            </td>
-            <td>
-              <span class="badge badge-info">{{ student.classroom.name }}</span>
-            </td>
-            <td>
-              {% if student.photo %}
-              <span class="badge badge-success">
-                <i class="fas fa-check"></i> Uploaded
-              </span>
-              {% else %}
-              <span class="badge badge-danger">
-                <i class="fas fa-times"></i> Missing
-              </span>
-              {% endif %}
-            </td>
-            <td style="text-align: center">
-              <a
-                href="{% url 'students:student_update' student.id %}"
-                class="btn btn-sm btn-warning"
-                title="Edit"
-              >
-                <i class="fas fa-edit"></i>
-              </a>
-              <a
-                href="{% url 'students:student_delete' student.id %}"
-                class="btn btn-sm btn-danger"
-                title="Delete"
-              >
-                <i class="fas fa-trash"></i>
-              </a>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+<form method="get" class="card filter-bar mb-3">
+  <div class="field" style="flex:2">
+    <label for="q">Search name or roll no</label>
+    <input id="q" name="q" value="{{ query }}" class="form-control" placeholder="e.g. Asha or 101">
   </div>
-  {% else %}
-  <div class="card">
-    <div class="card-body empty-state">
-      <div style="opacity: 0.5; margin-bottom: 1rem">
-        <i class="fas fa-inbox" style="font-size: 3.5rem"></i>
-      </div>
-      <h5>No Students Yet</h5>
-      <p class="text-muted">Get started by adding your first student</p>
-      <a href="{% url 'students:student_create' %}" class="btn btn-primary mt-3">
-        <i class="fas fa-plus"></i> Add Student
-      </a>
+  <div class="field">
+    <label for="classroom">Classroom</label>
+    <select id="classroom" name="classroom" class="form-control">
+      <option value="">All</option>
+      {% for c in classrooms %}<option value="{{ c.id }}" {% if classroom_id == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+    </select>
+  </div>
+  <div><button class="btn btn-primary" type="submit"><i class="fas fa-search"></i> Filter</button>
+    {% if query or classroom_id %}<a href="{% url 'students:student_list' %}" class="btn btn-secondary">Clear</a>{% endif %}</div>
+</form>
+
+{% if students %}
+<div class="card">
+  <div class="table-responsive">
+    <table class="table table-hover mb-0 align-middle">
+      <thead><tr><th>Roll No</th><th>Name</th><th>Classroom</th><th>Face data</th><th class="text-end">Actions</th></tr></thead>
+      <tbody>
+      {% for student in students %}
+        <tr>
+          <td><strong>{{ student.roll_no }}</strong></td>
+          <td><a href="{% url 'students:student_detail' student.id %}" class="d-flex align-items-center gap-2 text-decoration-none">
+            <span class="avatar">{{ student.name|first|upper }}</span> {{ student.name }}</a></td>
+          <td><span class="badge badge-info">{{ student.classroom.name }}</span></td>
+          <td>{% if student.face_ready %}<span class="badge badge-success"><i class="fas fa-check"></i> Enrolled</span>
+              {% else %}<span class="badge badge-danger"><i class="fas fa-xmark"></i> Not enrolled</span>{% endif %}</td>
+          <td class="text-end">
+            <a href="{% url 'students:student_detail' student.id %}" class="btn btn-sm btn-secondary btn-icon" title="View" aria-label="View {{ student.name }}"><i class="fas fa-eye"></i></a>
+            {% if user.is_admin %}
+            <a href="{% url 'students:student_update' student.id %}" class="btn btn-sm btn-warning btn-icon" title="Edit" aria-label="Edit {{ student.name }}"><i class="fas fa-edit"></i></a>
+            <a href="{% url 'students:student_delete' student.id %}" class="btn btn-sm btn-danger btn-icon" title="Delete" aria-label="Delete {{ student.name }}"><i class="fas fa-trash"></i></a>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if page.has_other_pages %}
+  <div class="pager">
+    <span class="text-muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+    <div class="d-flex gap-2">
+      {% if page.has_previous %}<a class="btn btn-sm btn-secondary" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ page.previous_page_number }}">&laquo; Prev</a>{% endif %}
+      {% if page.has_next %}<a class="btn btn-sm btn-secondary" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ page.next_page_number }}">Next &raquo;</a>{% endif %}
     </div>
   </div>
   {% endif %}
 </div>
+{% else %}
+<div class="card"><div class="card-body empty-state">
+  <i class="fas fa-inbox"></i>
+  <h5 class="mt-3">{% if query or classroom_id %}No students match your filters{% else %}No students yet{% endif %}</h5>
+  {% if user.is_admin and not query and not classroom_id %}<a href="{% url 'students:student_create' %}" class="btn btn-primary mt-2"><i class="fas fa-plus"></i> Add Student</a>{% endif %}
+</div></div>
+{% endif %}
 {% endblock %}
